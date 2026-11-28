@@ -136,6 +136,40 @@ class ResourceBudgetTests(unittest.TestCase):
                 )
             self.assertEqual(captured, ["module"])
 
+    def test_step_budget_is_shared_by_forks(self):
+        from saga.interpreter import Interpreter
+        parent = Interpreter(step_limit=3)
+        child = parent.fork()
+        try:
+            parent._tick()
+            child._tick()
+            parent._tick()
+            with self.assertRaises(RuntimeResourceError):
+                child._tick()
+        finally:
+            child.close()
+            parent.close()
+
+    def test_cpu_workers_share_the_parent_budget(self):
+        source = """
+use task
+fn square(n: int) -> int {
+    var result = 0
+    var i = 0
+    while i < 40 {
+        result = result + n
+        i = i + 1
+    }
+    return result
+}
+print(task.cpu_map(square, [1, 2, 3, 4], 2))
+"""
+        with self.assertRaises(RuntimeResourceError):
+            run_source(source, resource_budget=ResourceBudget(max_steps=60))
+        output: list[str] = []
+        run_source(source, output=output.append, resource_budget=ResourceBudget(max_steps=5000))
+        self.assertEqual(len(output), 1)
+
     def test_resource_step_budget_cannot_be_relaxed_by_explicit_step_limit(self):
         source = "var n = 0\nwhile true { n = n + 1 }"
         with self.assertRaises(RuntimeResourceError):

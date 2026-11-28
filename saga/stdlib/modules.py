@@ -32,6 +32,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from ..errors import RuntimeResourceError
 from ..native import NativeFailure, NativeFunction, NativeModule, NativeSignature
 from ..typesys import (
     ANY, BOOL, BYTES, CLASS_VALUE, DATETIME, DECIMAL, DURATION, ERROR, FUTURE,
@@ -1420,10 +1421,15 @@ def _run_cpu_jobs(interpreter, callee: object, calls: list[list[object]], worker
     try:
         context = multiprocessing.get_context("spawn")
         effective_workers = workers if workers is not None else min(len(jobs), os.cpu_count() or 1)
+        if interpreter.step_limit is not None:
+            effective_workers = min(effective_workers, len(jobs), os.cpu_count() or 1)
+            state = interpreter.step_budget.process_state()
+            for job in jobs:
+                job["step_state"] = state
         with ProcessPoolExecutor(max_workers=effective_workers, mp_context=context) as pool:
             futures = [pool.submit(execute_cpu_job, job) for job in jobs]
             return tuple(future.result() for future in futures)
-    except NativeFailure:
+    except (NativeFailure, RuntimeResourceError):
         raise
     except Exception as exc:
         raise NativeFailure(f"CPU並列処理が失敗しました: {type(exc).__name__}: {exc}") from exc
