@@ -187,7 +187,7 @@ static SagaVkRenderer* saga_vk_renderer_create(uintptr_t old_window, const char*
     VkSemaphoreCreateInfo sem={0};sem.sType=VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;vr=vkCreateSemaphore(r->device,&sem,NULL,&r->image_available);if(vr==VK_SUCCESS)vr=vkCreateSemaphore(r->device,&sem,NULL,&r->render_finished);if(vr!=VK_SUCCESS){saga_vk_set_result("vkCreateSemaphore",vr);goto fail;}
     VkFenceCreateInfo fi={0};fi.sType=VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;fi.flags=VK_FENCE_CREATE_SIGNALED_BIT;vr=vkCreateFence(r->device,&fi,NULL,&r->fence);if(vr!=VK_SUCCESS){saga_vk_set_result("vkCreateFence",vr);goto fail;}
 
-    VkPhysicalDeviceProperties props;vkGetPhysicalDeviceProperties(r->physical,&props);snprintf(r->info,sizeof(r->info),"Vulkan device=%s api=%u.%u.%u swapchain=%ux%u images=%u format=%d",props.deviceName,VK_VERSION_MAJOR(props.apiVersion),VK_VERSION_MINOR(props.apiVersion),VK_VERSION_PATCH(props.apiVersion),extent.width,extent.height,r->image_count,(int)r->format);
+    VkPhysicalDeviceProperties props;vkGetPhysicalDeviceProperties(r->physical,&props);snprintf(r->info,sizeof(r->info),"Vulkan device=%s api=%u.%u.%u swapchain=%ux%u images=%u format=%d device_type=%u vendor_id=%u device_id=%u driver_version=%u",props.deviceName,VK_VERSION_MAJOR(props.apiVersion),VK_VERSION_MINOR(props.apiVersion),VK_VERSION_PATCH(props.apiVersion),extent.width,extent.height,r->image_count,(int)r->format,(unsigned)props.deviceType,props.vendorID,props.deviceID,props.driverVersion);
     if(out_info&&out_cap){snprintf(out_info,out_cap,"%s",r->info);}if(old_window)SDL_DestroyWindow((SDL_Window*)old_window);if(out_window)*out_window=(uintptr_t)window;return r;
 fail:
     saga_vk_renderer_destroy(r);SDL_DestroyWindow(window);return NULL;

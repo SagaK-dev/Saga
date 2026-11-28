@@ -53,6 +53,16 @@ class LiveQualificationEvidenceTest(unittest.TestCase):
         self.assertFalse(record["problems"])
         self.assertIn("not an independent", record["operator_declaration"]["disclaimer"])
 
+    def test_vulkan_device_type_is_required_for_physical_evidence(self):
+        classify = platform_qualification.classify_vulkan_device
+        prefix = "Vulkan device=Test api=1.3.0 swapchain=128x96 images=2 format=1"
+        for kind, expected in ((1, "PASS_PHYSICAL"), (2, "PASS_PHYSICAL"),
+                               (3, "PASS_NON_PHYSICAL_DEVICE"), (4, "PASS_SOFTWARE_DEVICE"),
+                               (0, "PASS_NON_PHYSICAL_DEVICE")):
+            info = f"{prefix} device_type={kind} vendor_id=123 device_id=456 driver_version=1"
+            self.assertEqual(classify(info, "system")[0], expected)
+        self.assertEqual(classify(prefix, "system")[0], "FAIL")
+
     def test_software_gpu_is_not_physical_success(self):
         record = inspect_report(self.physical(gpu="PASS_SOFTWARE_DEVICE"), "physical", environment())
         self.assertEqual(record["status"], "INCOMPLETE")

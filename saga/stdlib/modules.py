@@ -13,6 +13,7 @@ import os
 import re
 import sys
 import secrets
+import signal
 import socket
 import ssl
 import subprocess
@@ -2030,6 +2031,7 @@ def _bounded_process_output(program: str, arguments: tuple[str, ...], timeout: i
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             shell=False,
+            start_new_session=(os.name == "posix"),
         )
     except FileNotFoundError as exc:
         raise NativeFailure(f"実行ファイルが見つかりません: {program}") from exc
@@ -2041,6 +2043,20 @@ def _bounded_process_output(program: str, arguments: tuple[str, ...], timeout: i
     total = 0
     total_lock = threading.Lock()
     overflow = threading.Event()
+
+    def stop_process_tree() -> None:
+        # POSIX process groups cover ordinary descendants, including those
+        # holding inherited output pipes after their parent exits.
+        try:
+            if os.name == "posix":
+                os.killpg(proc.pid, signal.SIGKILL)
+            elif proc.poll() is None:
+                proc.kill()
+        except ProcessLookupError:
+            pass
+        except OSError:
+            if proc.poll() is None:
+                proc.kill()
 
     def drain(name: str, stream) -> None:
         nonlocal total
@@ -2056,10 +2072,7 @@ def _bounded_process_output(program: str, arguments: tuple[str, ...], timeout: i
                             chunks[name].append(chunk[:remaining])
                             total += remaining
                         overflow.set()
-                        try:
-                            proc.kill()
-                        except OSError:
-                            pass
+                        stop_process_tree()
                         return
                     chunks[name].append(chunk)
                     total += len(chunk)
@@ -2079,13 +2092,18 @@ def _bounded_process_output(program: str, arguments: tuple[str, ...], timeout: i
     try:
         code = proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired as exc:
-        proc.kill()
+        stop_process_tree()
         proc.wait()
         for thread in readers:
             thread.join(timeout=1)
         raise NativeFailure(f"外部プロセスが{timeout}秒以内に終了しませんでした") from exc
     for thread in readers:
         thread.join(timeout=1)
+    if any(thread.is_alive() for thread in readers):
+        stop_process_tree()
+        for thread in readers:
+            thread.join(timeout=1)
+        raise NativeFailure("外部プロセスの出力パイプが終了しませんでした")
     if overflow.is_set():
         raise NativeFailure(f"外部プロセスの出力が管理者上限 {limit} バイトを超えました")
     return code, b"".join(chunks["stdout"]), b"".join(chunks["stderr"])
