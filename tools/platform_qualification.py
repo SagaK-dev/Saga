@@ -43,6 +43,26 @@ def gate(gate_id, status, *, implemented=True, detail="", evidence=None, reason=
     return item
 
 
+def classify_vulkan_device(info: str, device_kind: str) -> tuple[str, dict]:
+    # VkPhysicalDeviceType: OTHER=0, INTEGRATED_GPU=1, DISCRETE_GPU=2,
+    # VIRTUAL_GPU=3, CPU=4. An unknown device is not physical evidence.
+    fields = re.search(
+        r" device_type=(\d+) vendor_id=(\d+) device_id=(\d+) driver_version=(\d+)\s*$",
+        info,
+    )
+    if fields is None:
+        return "FAIL", {"device_kind": device_kind, "reason": "missing Vulkan device properties"}
+    device_type, vendor_id, device_id, driver_version = map(int, fields.groups())
+    evidence = {"device_kind": device_kind, "device_type": device_type,
+                "vendor_id": vendor_id, "device_id": device_id,
+                "driver_version": driver_version}
+    if device_kind != "system" or device_type == 4 or re.search(r"SwiftShader|llvmpipe|software", info, re.I):
+        return "PASS_SOFTWARE_DEVICE", evidence
+    if device_type in (1, 2) and vendor_id != 0 and device_id != 0:
+        return "PASS_PHYSICAL", evidence
+    return "PASS_NON_PHYSICAL_DEVICE", evidence
+
+
 def qualify_vulkan() -> dict:
     if platform.system() != "Linux":
         return gate("vulkan-swapchain-present", "READY_UNEXECUTED", reason="Live Vulkan qualification is executed by the native OS/hardware harness on this platform.")
@@ -87,8 +107,9 @@ def qualify_vulkan() -> dict:
     match = re.search(r"Vulkan device=([^\n]+)", out)
     info = match.group(0).strip() if match else out[-1200:]
     if rc == 0:
-        physical = device_kind == "system" and not re.search(r"SwiftShader|llvmpipe|software", info, re.I)
-        return gate("vulkan-swapchain-present", "PASS_PHYSICAL" if physical else "PASS_SOFTWARE_DEVICE", detail=info, evidence={"device_kind":device_kind,"command":"go test ... TestDesktopVulkanSwapchainPresent"})
+        status, evidence = classify_vulkan_device(info, device_kind)
+        evidence["command"] = "go test ... TestDesktopVulkanSwapchainPresent"
+        return gate("vulkan-swapchain-present", status, detail=info, evidence=evidence)
     return gate("vulkan-swapchain-present", "FAIL", reason=out[-2000:])
 
 

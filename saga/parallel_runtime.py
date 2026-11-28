@@ -13,14 +13,16 @@ def execute_cpu_job(job: dict) -> object:
     # Windows 'spawn' multiprocessing start method.
     from .interpreter import Cell, Interpreter
     from .native import Capabilities
+    from .step_budget import StepBudget
     from .stdlib import MODULES
 
     interpreter = Interpreter(
         filename=job.get("filename", "<parallel>"),
         output=lambda _text: None,
         precision=int(job["precision"]),
-        step_limit=None,
+        step_limit=job.get("step_limit"),
         capabilities=Capabilities.safe(),
+        step_budget=StepBudget(job.get("step_limit"), job.get("step_state")),
     )
     try:
         program = job["program"]

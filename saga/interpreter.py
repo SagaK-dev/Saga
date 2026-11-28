@@ -14,6 +14,7 @@ from typing import Callable
 from . import ast_nodes as ast
 from .errors import RuntimeLanguageError, RuntimeResourceError
 from .native import Capabilities, NativeFailure, NativeFunction, NativeModule
+from .step_budget import StepBudget
 from .stdlib import MODULES
 from .tokens import Token, TokenKind
 from .typesys import ANY, BOOL, BYTES, CLASS_VALUE, DATETIME, DECIMAL, DURATION, ERROR, INT, RATIONAL, TEXT, UNIT, FUNCTION, TYPECTOR, Type, is_assignable, is_typevar, parse_type, substitute, typevar_name, unify
@@ -379,6 +380,7 @@ class Interpreter:
         step_limit: int | None = None,
         capabilities: Capabilities | None = None,
         debug_hook: Callable[[Token, "Environment"], None] | None = None,
+        *, step_budget: StepBudget | None = None,
     ) -> None:
         self.filename = filename
         self.output = output
@@ -388,7 +390,9 @@ class Interpreter:
         self.classes: dict[str, SagaClass] = {}
         self.enums: dict[str, EnumType] = {}
         self.context = Context(prec=precision)
-        self.step_limit = step_limit
+        self._owns_step_budget = step_budget is None
+        self.step_budget = step_budget if step_budget is not None else StepBudget(step_limit)
+        self.step_limit = self.step_budget.limit
         self.steps = 0
         self.call_depth = 0
         self._owner_stack: list[str | None] = []
@@ -685,7 +689,7 @@ class Interpreter:
 
     def _tick(self, token: Token | None = None) -> None:
         self.steps += 1
-        if self.step_limit is not None and self.steps > self.step_limit:
+        if not self.step_budget.consume():
             if token is None:
                 raise RuntimeResourceError("利用者が指定した実行ステップ予算を使い切りました", 1, 1, self.filename)
             raise RuntimeResourceError(
@@ -710,6 +714,7 @@ class Interpreter:
                 stmt.token.filename or self.filename,
                 output=self.output, precision=self.context.prec, step_limit=self.step_limit,
                 capabilities=self.capabilities, debug_hook=self.debug_hook,
+                step_budget=self.step_budget,
             )
             child.interpret(ast.Program(stmt.statements))
             # Preserve namespace identity at runtime. The class's local name is
@@ -1733,6 +1738,7 @@ class Interpreter:
             "globals": globals_snapshot,
             "modules": tuple(modules),
             "precision": self.context.prec,
+            "step_limit": self.step_limit,
         }
 
     def invoke_callable_threadsafe(self, callee: object, args: list[object]) -> object:
@@ -1840,7 +1846,7 @@ class Interpreter:
         return callee
 
     def fork(self, snapshot_memo: dict[int, object] | None = None) -> "Interpreter":
-        fork = Interpreter(self.filename, output=self.output, precision=self.context.prec, step_limit=self.step_limit, capabilities=self.capabilities)
+        fork = Interpreter(self.filename, output=self.output, precision=self.context.prec, step_limit=self.step_limit, capabilities=self.capabilities, step_budget=self.step_budget)
         fork._output_lock = self._output_lock
         if self.program is None: return fork
         fork.program = self.program; fork._register_declarations(self.program)
@@ -2359,6 +2365,8 @@ class Interpreter:
             self._close_resource(resource)
         self._resources.clear()
         self._task_pool.shutdown(wait=True, cancel_futures=False)
+        if self._owns_step_budget:
+            self.step_budget.close()
 
     def _runtime_error(self, token: Token, message: str, hint: str | None = None, diagnostic_id: str | None = None):
         raise RuntimeLanguageError(

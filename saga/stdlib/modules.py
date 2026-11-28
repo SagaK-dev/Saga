@@ -13,6 +13,7 @@ import os
 import re
 import sys
 import secrets
+import signal
 import socket
 import ssl
 import subprocess
@@ -32,6 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from ..errors import RuntimeResourceError
 from ..native import NativeFailure, NativeFunction, NativeModule, NativeSignature
 from ..typesys import (
     ANY, BOOL, BYTES, CLASS_VALUE, DATETIME, DECIMAL, DURATION, ERROR, FUTURE,
@@ -1420,10 +1422,15 @@ def _run_cpu_jobs(interpreter, callee: object, calls: list[list[object]], worker
     try:
         context = multiprocessing.get_context("spawn")
         effective_workers = workers if workers is not None else min(len(jobs), os.cpu_count() or 1)
+        if interpreter.step_limit is not None:
+            effective_workers = min(effective_workers, len(jobs), os.cpu_count() or 1)
+            state = interpreter.step_budget.process_state()
+            for job in jobs:
+                job["step_state"] = state
         with ProcessPoolExecutor(max_workers=effective_workers, mp_context=context) as pool:
             futures = [pool.submit(execute_cpu_job, job) for job in jobs]
             return tuple(future.result() for future in futures)
-    except NativeFailure:
+    except (NativeFailure, RuntimeResourceError):
         raise
     except Exception as exc:
         raise NativeFailure(f"CPU並列処理が失敗しました: {type(exc).__name__}: {exc}") from exc
@@ -2024,6 +2031,7 @@ def _bounded_process_output(program: str, arguments: tuple[str, ...], timeout: i
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             shell=False,
+            start_new_session=(os.name == "posix"),
         )
     except FileNotFoundError as exc:
         raise NativeFailure(f"実行ファイルが見つかりません: {program}") from exc
@@ -2035,6 +2043,20 @@ def _bounded_process_output(program: str, arguments: tuple[str, ...], timeout: i
     total = 0
     total_lock = threading.Lock()
     overflow = threading.Event()
+
+    def stop_process_tree() -> None:
+        # POSIX process groups cover ordinary descendants, including those
+        # holding inherited output pipes after their parent exits.
+        try:
+            if os.name == "posix":
+                os.killpg(proc.pid, signal.SIGKILL)
+            elif proc.poll() is None:
+                proc.kill()
+        except ProcessLookupError:
+            pass
+        except OSError:
+            if proc.poll() is None:
+                proc.kill()
 
     def drain(name: str, stream) -> None:
         nonlocal total
@@ -2050,10 +2072,7 @@ def _bounded_process_output(program: str, arguments: tuple[str, ...], timeout: i
                             chunks[name].append(chunk[:remaining])
                             total += remaining
                         overflow.set()
-                        try:
-                            proc.kill()
-                        except OSError:
-                            pass
+                        stop_process_tree()
                         return
                     chunks[name].append(chunk)
                     total += len(chunk)
@@ -2073,13 +2092,18 @@ def _bounded_process_output(program: str, arguments: tuple[str, ...], timeout: i
     try:
         code = proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired as exc:
-        proc.kill()
+        stop_process_tree()
         proc.wait()
         for thread in readers:
             thread.join(timeout=1)
         raise NativeFailure(f"外部プロセスが{timeout}秒以内に終了しませんでした") from exc
     for thread in readers:
         thread.join(timeout=1)
+    if any(thread.is_alive() for thread in readers):
+        stop_process_tree()
+        for thread in readers:
+            thread.join(timeout=1)
+        raise NativeFailure("外部プロセスの出力パイプが終了しませんでした")
     if overflow.is_set():
         raise NativeFailure(f"外部プロセスの出力が管理者上限 {limit} バイトを超えました")
     return code, b"".join(chunks["stdout"]), b"".join(chunks["stderr"])
