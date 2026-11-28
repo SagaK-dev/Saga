@@ -188,9 +188,11 @@ def _strict_cli_environment(process_budget: ProcessBudget | None, env_names: Seq
             "SAGA_HTTP_TIMEOUT_SECONDS", "SAGA_PROCESS_OUTPUT_LIMIT_BYTES",
         }
         for name in policy_names | set(env_names):
-            if (name in os.environ and name != "PATH"
-                    and not name.startswith(("LD_", "DYLD_", "PYTHON", "BASH_ENV", "ENV", "GCONV_", "LOCPATH", "SAGA_"))
-                    or name in policy_names and name in os.environ):
+            if name not in os.environ or name == "PATH":
+                continue
+            if name in policy_names or not name.startswith(
+                ("LD_", "DYLD_", "PYTHON", "BASH_ENV", "ENV", "GCONV_", "LOCPATH", "SAGA_")
+            ):
                 env[name] = os.environ[name]
     env.pop("SAGA_OS_SANDBOX_ACTIVE", None)
     return env

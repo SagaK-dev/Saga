@@ -58,7 +58,7 @@ def inspect_report(report: object, mode: str, environ: dict[str, str]) -> dict:
     if not GIT_SHA_RE.fullmatch(sha):
         problems.append("missing valid GITHUB_SHA for live qualification provenance")
     run_id = environ.get("GITHUB_RUN_ID", "")
-    if not run_id.isdigit() or not run_id or int(run_id) <= 0:
+    if re.fullmatch(r"[1-9][0-9]*", run_id) is None:
         problems.append("missing valid GITHUB_RUN_ID for live qualification provenance")
     if not isinstance(report, dict) or report.get("source_commit") != sha:
         problems.append("report source commit does not match GITHUB_SHA")

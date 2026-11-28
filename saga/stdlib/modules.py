@@ -1665,14 +1665,14 @@ def security_password_verify(_interpreter, args):
 
 
 @native("security", "file_sha256", (TEXT,), RESULT(TEXT, TEXT))
-def security_file_sha256(_interpreter, args):
-    path = Path(_as_text(args[0]))
+def security_file_sha256(interpreter, args):
     h = hashlib.sha256()
     try:
-        with path.open("rb") as fh:
+        path = interpreter.capabilities.require_read(_as_text(args[0]))
+        with host_files.open_file(path, "rb") as fh:
             for chunk in iter(lambda: fh.read(1024 * 1024), b""):
                 h.update(chunk)
-    except OSError as exc:
+    except (OSError, NativeFailure) as exc:
         return ResultValue.failure(str(exc))
     return ResultValue.success(h.hexdigest())
 
@@ -1722,12 +1722,16 @@ def security_certificate_info(_interpreter, args):
 
 
 @native("security", "tls_probe", (TEXT, INT, TEXT, TEXT, INT), RESULT(TEXT, TEXT))
-def security_tls_probe(_interpreter, args):
+def security_tls_probe(interpreter, args):
     host = _as_text(args[0]); port = _as_int(args[1]); server_name = _as_text(args[2]) or host
     ca_pem = _as_text(args[3]); timeout_ms = _as_int(args[4])
     if not host: return ResultValue.failure("host required")
     if not 1 <= port <= 65535: return ResultValue.failure("port must be 1..65535")
     if not 1 <= timeout_ms <= 60_000: return ResultValue.failure("timeout_ms must be 1..60000")
+    try:
+        interpreter.capabilities.require_net(host, port)
+    except NativeFailure as exc:
+        return ResultValue.failure(str(exc))
     context = ssl.create_default_context()
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     if ca_pem.strip():
