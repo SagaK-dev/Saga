@@ -144,6 +144,31 @@ saga_exports={"escape":escape}
         self.assertTrue(run.call_args.kwargs['close_fds'])
         self.assertIsNone(run.call_args.kwargs['timeout'])
 
+    def test_caller_environment_cannot_skip_strict_sandbox(self):
+        from unittest import mock
+        from saga import cli
+        with (mock.patch.dict(os.environ, {"SAGA_OS_SANDBOX_ACTIVE": "1"}),
+              mock.patch("saga.sandbox.run_cli_in_strict_sandbox", return_value=17) as launch):
+            code = cli.main(["run", "main.saga", "--os-sandbox", "strict"])
+        self.assertEqual(code, 17)
+        launch.assert_called_once()
+
+    def test_strict_untrusted_environment_is_minimal(self):
+        from unittest import mock
+        from saga import sandbox, ProcessBudget
+        with mock.patch.dict(os.environ, {
+            "PRIVATE_TOKEN": "not-for-child", "APP_SETTING": "allowed",
+            "PYTHONPATH": "/untrusted", "SAGA_OS_SANDBOX_ACTIVE": "1",
+            "SAGA_IO_MAX_READ_BYTES": "100",
+        }, clear=True):
+            env = sandbox._strict_cli_environment(ProcessBudget(max_cpu_seconds=1),
+                                                   ("APP_SETTING", "PYTHONPATH"))
+        self.assertEqual(env["APP_SETTING"], "allowed")
+        self.assertEqual(env["SAGA_IO_MAX_READ_BYTES"], "100")
+        self.assertNotIn("PRIVATE_TOKEN", env)
+        self.assertNotIn("PYTHONPATH", env)
+        self.assertNotIn("SAGA_OS_SANDBOX_ACTIVE", env)
+
     def test_strict_plugin_command_uses_parent_death_kill_signal(self):
         from unittest import mock
         from saga import sandbox

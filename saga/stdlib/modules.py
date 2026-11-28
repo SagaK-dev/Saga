@@ -19,7 +19,6 @@ import ssl
 import subprocess
 import sqlite3
 import statistics
-import tempfile
 import threading
 import time as pytime
 import urllib.error
@@ -34,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from ..errors import RuntimeResourceError
+from .. import host_files
 from ..native import NativeFailure, NativeFunction, NativeModule, NativeSignature
 from ..typesys import (
     ANY, BOOL, BYTES, CLASS_VALUE, DATETIME, DECIMAL, DURATION, ERROR, FUTURE,
@@ -378,7 +378,7 @@ _DEFAULT_FILE_READ_LIMIT = 64 << 20
 
 def _read_host_file(path: Path) -> bytes:
     limit = _host_positive_int("SAGA_IO_MAX_READ_BYTES") or _DEFAULT_FILE_READ_LIMIT
-    with path.open("rb") as stream:
+    with host_files.open_file(path, "rb") as stream:
         data = stream.read(limit + 1)
     if len(data) > limit:
         raise NativeFailure(f"ファイルが読み取り上限 {limit} バイトを超えました: {path}")
@@ -404,8 +404,8 @@ def io_read_text(interpreter, args):
 def io_write_text(interpreter, args):
     path = interpreter.capabilities.require_write(_as_text(args[0]))
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(_as_text(args[1]), encoding="utf-8")
+        with host_files.open_file(path, "w", create_parents=True, encoding="utf-8") as handle:
+            handle.write(_as_text(args[1]))
     except OSError as exc:
         raise NativeFailure(f"テキストファイルを書き込めません: {path}: {exc}") from exc
     return None
@@ -415,8 +415,7 @@ def io_write_text(interpreter, args):
 def io_append_text(interpreter, args):
     path = interpreter.capabilities.require_write(_as_text(args[0]))
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as handle:
+        with host_files.open_file(path, "a", create_parents=True, encoding="utf-8") as handle:
             handle.write(_as_text(args[1]))
     except OSError as exc:
         raise NativeFailure(f"テキストファイルへ追記できません: {path}: {exc}") from exc
@@ -438,8 +437,8 @@ def io_read_bytes(interpreter, args):
 def io_write_bytes(interpreter, args):
     path = interpreter.capabilities.require_write(_as_text(args[0]))
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(bytes(args[1]))
+        with host_files.open_file(path, "wb", create_parents=True) as handle:
+            handle.write(bytes(args[1]))
     except OSError as exc:
         raise NativeFailure(f"バイナリファイルを書き込めません: {path}: {exc}") from exc
     return None
@@ -447,19 +446,15 @@ def io_write_bytes(interpreter, args):
 
 @native("io", "exists", (TEXT,), BOOL)
 def io_exists(interpreter, args):
-    path = Path(_as_text(args[0])).expanduser().resolve()
-    if not interpreter.capabilities.allow_all:
-        interpreter.capabilities.require_read(path)
-    return path.exists()
+    path = interpreter.capabilities.require_read(_as_text(args[0]))
+    return host_files.exists(path)
 
 
 @native("io", "list", (TEXT,), LIST(TEXT))
 def io_list(interpreter, args):
     path = interpreter.capabilities.require_read(_as_text(args[0]))
-    if not path.is_dir():
-        raise NativeFailure(f"ディレクトリではありません: {path}")
     try:
-        return tuple(sorted(child.name for child in path.iterdir()))
+        return host_files.list_names(path)
     except OSError as exc:
         raise NativeFailure(f"ディレクトリを一覧できません: {path}: {exc}") from exc
 
@@ -468,7 +463,7 @@ def io_list(interpreter, args):
 def io_mkdir(interpreter, args):
     path = interpreter.capabilities.require_write(_as_text(args[0]))
     try:
-        path.mkdir(parents=True, exist_ok=True)
+        host_files.mkdir(path)
     except OSError as exc:
         raise NativeFailure(f"ディレクトリを作成できません: {path}: {exc}") from exc
     return None
@@ -478,8 +473,7 @@ def io_mkdir(interpreter, args):
 def io_remove(interpreter, args):
     path = interpreter.capabilities.require_write(_as_text(args[0]))
     try:
-        if path.is_dir(): path.rmdir()
-        else: path.unlink(missing_ok=True)
+        host_files.remove(path)
     except OSError as exc:
         raise NativeFailure(f"ファイルまたはディレクトリを削除できません: {path}: {exc}") from exc
     return None
@@ -489,23 +483,10 @@ def io_remove(interpreter, args):
 def io_copy(interpreter, args):
     src = interpreter.capabilities.require_read(_as_text(args[0]))
     dst = interpreter.capabilities.require_write(_as_text(args[1]))
-    staged = None
     try:
-        if src == dst:
-            return None
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        with src.open("rb") as source, tempfile.NamedTemporaryFile(
-            mode="wb", dir=dst.parent, prefix=f".{dst.name}.copy-", delete=False
-        ) as destination:
-            staged = Path(destination.name)
-            while chunk := source.read(64 << 10):
-                destination.write(chunk)
-        os.replace(staged, dst)
+        host_files.copy_file(src, dst)
     except OSError as exc:
         raise NativeFailure(f"ファイルをコピーできません: {src} -> {dst}: {exc}") from exc
-    finally:
-        if staged is not None:
-            staged.unlink(missing_ok=True)
     return None
 
 
@@ -770,7 +751,7 @@ def json_decode(_interpreter, args):
 def data_csv_read(interpreter, args):
     path = interpreter.capabilities.require_read(_as_text(args[0]))
     try:
-        with path.open(newline="", encoding="utf-8-sig") as handle:
+        with host_files.open_file(path, newline="", encoding="utf-8-sig") as handle:
             return tuple(tuple(row) for row in csv.reader(handle))
     except (OSError, UnicodeError, csv.Error) as exc:
         raise NativeFailure(f"CSVを読み込めません: {path}: {exc}") from exc
@@ -780,8 +761,7 @@ def data_csv_read(interpreter, args):
 def data_csv_write(interpreter, args):
     path = interpreter.capabilities.require_write(_as_text(args[0]))
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("w", newline="", encoding="utf-8") as handle:
+        with host_files.open_file(path, "w", create_parents=True, newline="", encoding="utf-8") as handle:
             csv.writer(handle).writerows(args[1])
     except (OSError, UnicodeError, csv.Error) as exc:
         raise NativeFailure(f"CSVを書き込めません: {path}: {exc}") from exc
@@ -1685,14 +1665,14 @@ def security_password_verify(_interpreter, args):
 
 
 @native("security", "file_sha256", (TEXT,), RESULT(TEXT, TEXT))
-def security_file_sha256(_interpreter, args):
-    path = Path(_as_text(args[0]))
+def security_file_sha256(interpreter, args):
     h = hashlib.sha256()
     try:
-        with path.open("rb") as fh:
+        path = interpreter.capabilities.require_read(_as_text(args[0]))
+        with host_files.open_file(path, "rb") as fh:
             for chunk in iter(lambda: fh.read(1024 * 1024), b""):
                 h.update(chunk)
-    except OSError as exc:
+    except (OSError, NativeFailure) as exc:
         return ResultValue.failure(str(exc))
     return ResultValue.success(h.hexdigest())
 
@@ -1742,12 +1722,16 @@ def security_certificate_info(_interpreter, args):
 
 
 @native("security", "tls_probe", (TEXT, INT, TEXT, TEXT, INT), RESULT(TEXT, TEXT))
-def security_tls_probe(_interpreter, args):
+def security_tls_probe(interpreter, args):
     host = _as_text(args[0]); port = _as_int(args[1]); server_name = _as_text(args[2]) or host
     ca_pem = _as_text(args[3]); timeout_ms = _as_int(args[4])
     if not host: return ResultValue.failure("host required")
     if not 1 <= port <= 65535: return ResultValue.failure("port must be 1..65535")
     if not 1 <= timeout_ms <= 60_000: return ResultValue.failure("timeout_ms must be 1..60000")
+    try:
+        interpreter.capabilities.require_net(host, port)
+    except NativeFailure as exc:
+        return ResultValue.failure(str(exc))
     context = ssl.create_default_context()
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     if ca_pem.strip():

@@ -21,7 +21,8 @@ def report(*rows: tuple[str, str], evidence: dict | None = None) -> dict:
     gates = [{"id": gate_id, "status": status} for gate_id, status in rows]
     if evidence:
         gates[-1]["evidence"] = evidence
-    return {"schema": 1, "generated_at_utc": "2026-11-20T00:00:00+00:00", "gates": gates}
+    return {"schema": 1, "generated_at_utc": "2026-11-20T00:00:00+00:00", "gates": gates,
+            "source_commit": SHA, "workflow_run_id": "123456"}
 
 
 def environment(**kwargs: str) -> dict[str, str]:
@@ -117,6 +118,15 @@ class LiveQualificationEvidenceTest(unittest.TestCase):
             data = platform_qualification.qualify_aws()
         self.assertEqual(data["status"], "FAIL")
         self.assertNotIn("123456789012", json.dumps(data))
+
+    def test_stale_report_from_other_commit_or_run_is_rejected(self):
+        data = self.physical()
+        data["source_commit"] = "b" * 40
+        data["workflow_run_id"] = "999999"
+        record = inspect_report(data, "physical", environment())
+        self.assertEqual(record["status"], "INCOMPLETE")
+        self.assertTrue(any("source commit" in x for x in record["problems"]))
+        self.assertTrue(any("workflow run" in x for x in record["problems"]))
 
     def test_missing_sha_or_duplicate_gates_fail(self):
         data = self.physical()

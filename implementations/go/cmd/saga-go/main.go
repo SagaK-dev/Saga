@@ -359,9 +359,10 @@ Interop exporter:
 		it := NewInterpreter(c, nil)
 		it.AllowDevice = allowDevice
 		it.NetHosts = append([]string(nil), netHosts...)
-		it.ReadRoots = append([]string(nil), readRoots...)
-		it.WriteRoots = append([]string(nil), writeRoots...)
-		it.DBRoots = append([]string(nil), dbRoots...)
+		if err := it.freezeHostRoots(readRoots, writeRoots, dbRoots); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 64
+		}
 		it.AllowProcess = allowProcess
 		it.AllowUnsafeNative = allowUnsafeNative
 		if err = it.Interpret(stmts); err != nil {

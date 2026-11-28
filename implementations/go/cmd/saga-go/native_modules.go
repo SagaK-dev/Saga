@@ -13,7 +13,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -81,7 +80,7 @@ func readHostedFileText(path string) (string, error) {
 		}
 		max = value
 	}
-	file, err := os.Open(path)
+	file, err := hostOpenCanonical(path, os.O_RDONLY, 0, false)
 	if err != nil {
 		return "", err
 	}
@@ -495,7 +494,9 @@ func (i *Interpreter) callNativeModule(module, name string, args []Value, t Toke
 			if !ok {
 				return nil, i.rerr(t, "SAGA-R150", "path must be text")
 			}
-			content, e := readHostedFileText(p)
+			path, e := i.authorizedHostPath(p, i.ReadRoots, "--allow-read")
+			if e != nil { return nil, i.rerr(t, "SAGA-R103", e.Error()) }
+			content, e := readHostedFileText(path)
 			if e != nil {
 				return nil, i.rerr(t, "SAGA-R160", e.Error())
 			}
@@ -509,10 +510,9 @@ func (i *Interpreter) callNativeModule(module, name string, args []Value, t Toke
 			if !pok || !sok {
 				return nil, i.rerr(t, "SAGA-R150", "path/text must be text")
 			}
-			if e := os.MkdirAll(filepath.Dir(filepath.Clean(p)), 0755); e != nil && filepath.Dir(filepath.Clean(p)) != "." {
-				return nil, i.rerr(t, "SAGA-R160", e.Error())
-			}
-			if e := os.WriteFile(p, []byte(s), 0644); e != nil {
+			path, e := i.authorizedHostPath(p, i.WriteRoots, "--allow-write")
+			if e != nil { return nil, i.rerr(t, "SAGA-R103", e.Error()) }
+			if e := hostWriteFileCanonical(path, []byte(s)); e != nil {
 				return nil, i.rerr(t, "SAGA-R160", e.Error())
 			}
 			return nil, nil
@@ -524,7 +524,9 @@ func (i *Interpreter) callNativeModule(module, name string, args []Value, t Toke
 			if !ok {
 				return nil, i.rerr(t, "SAGA-R150", "path must be text")
 			}
-			_, e := os.Stat(p)
+			path, e := i.authorizedHostPath(p, i.ReadRoots, "--allow-read")
+			if e != nil { return nil, i.rerr(t, "SAGA-R103", e.Error()) }
+			_, e = hostStatCanonical(path)
 			return e == nil, nil
 		case "remove":
 			if len(args) != 1 {
@@ -534,7 +536,9 @@ func (i *Interpreter) callNativeModule(module, name string, args []Value, t Toke
 			if !ok {
 				return nil, i.rerr(t, "SAGA-R150", "path must be text")
 			}
-			if e := os.Remove(p); e != nil && !os.IsNotExist(e) {
+			path, e := i.authorizedMutationPath(p, i.WriteRoots, "--allow-write")
+			if e != nil { return nil, i.rerr(t, "SAGA-R103", e.Error()) }
+			if e := hostRemoveCanonical(path); e != nil && !os.IsNotExist(e) {
 				return nil, i.rerr(t, "SAGA-R160", e.Error())
 			}
 			return nil, nil
@@ -546,7 +550,9 @@ func (i *Interpreter) callNativeModule(module, name string, args []Value, t Toke
 			if !ok {
 				return nil, i.rerr(t, "SAGA-R150", "path must be text")
 			}
-			es, e := os.ReadDir(p)
+			path, e := i.authorizedHostPath(p, i.ReadRoots, "--allow-read")
+			if e != nil { return nil, i.rerr(t, "SAGA-R103", e.Error()) }
+			es, e := hostReadDirCanonical(path)
 			if e != nil {
 				return nil, i.rerr(t, "SAGA-R160", e.Error())
 			}

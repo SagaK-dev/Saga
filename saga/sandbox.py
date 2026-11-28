@@ -175,10 +175,48 @@ def run_python_host(
         raise RuntimeError(f"OS sandbox could not start: {exc}") from exc
 
 
+def _strict_cli_environment(process_budget: ProcessBudget | None, env_names: Sequence[str]) -> dict[str, str]:
+    # Default profile keeps compatibility with trusted host integrations.
+    # The untrusted profile exposes only explicitly granted application
+    # variables and a small set of host resource-policy settings.
+    if process_budget is None:
+        env = dict(os.environ)
+    else:
+        env = {"PATH": os.defpath, "LANG": "C.UTF-8"}
+        policy_names = {
+            "SAGA_IO_MAX_READ_BYTES", "SAGA_HTTP_MAX_BODY_BYTES",
+            "SAGA_HTTP_TIMEOUT_SECONDS", "SAGA_PROCESS_OUTPUT_LIMIT_BYTES",
+        }
+        for name in policy_names | set(env_names):
+            if name not in os.environ or name == "PATH":
+                continue
+            if name in policy_names or not name.startswith(
+                ("LD_", "DYLD_", "PYTHON", "BASH_ENV", "ENV", "GCONV_", "LOCPATH", "SAGA_")
+            ):
+                env[name] = os.environ[name]
+    env.pop("SAGA_OS_SANDBOX_ACTIVE", None)
+    return env
+
+
+def strict_cli_child_main() -> int:
+    """Internal entrypoint, not selected by a caller-controlled environment flag."""
+    import sys
+    if platform.system().lower() != "linux" or os.getpid() != 1:
+        print("strict sandbox child must be PID 1 in its Linux namespace", file=sys.stderr)
+        return RESOURCE_ERROR
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(39, 0, 0, 0, 0) != 1:  # PR_GET_NO_NEW_PRIVS
+        print("strict sandbox child requires no-new-privs", file=sys.stderr)
+        return RESOURCE_ERROR
+    from .cli import main
+    return main(sys.argv[1:], _sandbox_child=True)
+
+
 def run_cli_in_strict_sandbox(
     argv: Sequence[str],
     *,
     process_budget: ProcessBudget | None = None,
+    env_names: Sequence[str] = (),
 ) -> int:
     """Re-exec the Saga CLI in an OS isolation boundary.
 
@@ -189,16 +227,18 @@ def run_cli_in_strict_sandbox(
     remain mandatory. Network is independently cut at the OS layer.
     """
     import sys
-    if os.environ.get("SAGA_OS_SANDBOX_ACTIVE") == "1":
-        return -1
     if platform.system().lower() != "linux" or not shutil.which("unshare"):
         raise RuntimeError("strict OS sandbox currently requires Linux with unshare/user namespaces")
-    env = dict(os.environ)
-    env["SAGA_OS_SANDBOX_ACTIVE"] = "1"
+    env = _strict_cli_environment(process_budget, env_names)
+    package_root = str(Path(__file__).resolve().parents[1])
+    entrypoint = (
+        f"import sys; sys.path.insert(0, {package_root!r}); "
+        "from saga.sandbox import strict_cli_child_main; raise SystemExit(strict_cli_child_main())"
+    )
     cmd = [
         shutil.which("unshare") or "unshare",
         "--user", "--map-root-user", "--mount", "--pid", "--fork", "--kill-child=KILL", "--ipc", "--uts", "--net", "--",
-        sys.executable, "-m", "saga.cli", *argv,
+        sys.executable, "-I", "-c", entrypoint, *argv,
     ]
     preexec = (
         _strict_cli_preexec

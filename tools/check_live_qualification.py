@@ -8,6 +8,7 @@ separate human responsibility: this tool records only an operator declaration.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -56,6 +57,13 @@ def inspect_report(report: object, mode: str, environ: dict[str, str]) -> dict:
     sha = environ.get("GITHUB_SHA", "")
     if not GIT_SHA_RE.fullmatch(sha):
         problems.append("missing valid GITHUB_SHA for live qualification provenance")
+    run_id = environ.get("GITHUB_RUN_ID", "")
+    if re.fullmatch(r"[1-9][0-9]*", run_id) is None:
+        problems.append("missing valid GITHUB_RUN_ID for live qualification provenance")
+    if not isinstance(report, dict) or report.get("source_commit") != sha:
+        problems.append("report source commit does not match GITHUB_SHA")
+    if not isinstance(report, dict) or report.get("workflow_run_id") != run_id:
+        problems.append("report workflow run does not match GITHUB_RUN_ID")
     actor = environ.get("GITHUB_ACTOR", "")
     if not actor.strip():
         problems.append("missing GitHub actor for live qualification provenance")
@@ -104,7 +112,7 @@ def inspect_report(report: object, mode: str, environ: dict[str, str]) -> dict:
         "kind": mode + "-live-qualification",
         "status": "PASS" if not problems else "INCOMPLETE",
         "commit_sha": sha,
-        "workflow_run_id": environ.get("GITHUB_RUN_ID", ""),
+        "workflow_run_id": run_id,
         "github_actor": actor,
         "report_generated_at_utc": report.get("generated_at_utc") if isinstance(report, dict) else None,
         "required_gates": observed,
@@ -120,14 +128,17 @@ def main() -> int:
     parser.add_argument("report", type=Path)
     parser.add_argument("--receipt", type=Path, required=True)
     args = parser.parse_args()
+    raw = None
     try:
-        data = json.loads(args.report.read_text(encoding="utf-8"))
+        raw = args.report.read_bytes()
+        data = json.loads(raw.decode("utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         data = None
         read_failure = f"cannot read qualification report: {type(exc).__name__}: {exc}"
     else:
         read_failure = None
     receipt = inspect_report(data, args.mode, dict(os.environ))
+    receipt["report_sha256"] = hashlib.sha256(raw).hexdigest() if raw is not None else None
     if read_failure is not None:
         receipt["problems"].append(read_failure)
         receipt["status"] = "INCOMPLETE"

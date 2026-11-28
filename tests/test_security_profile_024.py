@@ -7,12 +7,13 @@ import unittest
 from pathlib import Path
 
 from saga.api import compile_source, run_source
+from saga.native import Capabilities
 
 
 class SagaSecurityProfile024Tests(unittest.TestCase):
-    def run_program(self, source: str) -> list[str]:
+    def run_program(self, source: str, capabilities=None) -> list[str]:
         output: list[str] = []
-        run_source(source, output=output.append)
+        run_source(source, output=output.append, capabilities=capabilities)
         return output
 
     def test_security_result_contract_matches_native(self):
@@ -31,7 +32,17 @@ let bad_tls = security.tls_probe("localhost", 0, "localhost", "", 100)
 print(is_err(bad_tls))
 '''
             compile_source(source)
-            self.assertEqual(self.run_program(source), ["true true", "true true", "true", "true"])
+            self.assertEqual(self.run_program(source, Capabilities(read_roots=(Path(td),))), ["true true", "true true", "true", "true"])
+
+    def test_security_file_and_tls_require_host_grants(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "private.txt"
+            path.write_text("private")
+            source = f'use security\nprint(is_err(security.file_sha256({json.dumps(str(path))})))\nprint(is_err(security.tls_probe("127.0.0.1", 443, "localhost", "", 100)))'
+            with patch("saga.stdlib.modules.socket.create_connection") as connect:
+                self.assertEqual(self.run_program(source), ["true", "true"])
+                connect.assert_not_called()
 
     def test_result_values_cross_task_snapshot_boundary(self):
         source = '''

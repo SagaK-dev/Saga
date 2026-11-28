@@ -28,6 +28,12 @@ class Capabilities:
     allow_cloud: bool = False
     allow_device: bool = False
 
+    def __post_init__(self) -> None:
+        # Resolve grants once, at the trusted host boundary, rather than
+        # following a changed grant symlink on every authorization.
+        for name in ("read_roots", "write_roots", "db_roots", "plugin_roots"):
+            setattr(self, name, tuple(self._resolved(path) for path in getattr(self, name)))
+
     @classmethod
     def safe(cls) -> "Capabilities":
         return cls()
@@ -40,7 +46,7 @@ class Capabilities:
     def _inside(path: Path, roots: tuple[Path, ...]) -> bool:
         for root in roots:
             try:
-                path.relative_to(root.resolve())
+                path.relative_to(root)
                 return True
             except ValueError:
                 continue
