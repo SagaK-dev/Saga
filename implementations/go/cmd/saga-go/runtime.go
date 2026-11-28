@@ -42,6 +42,7 @@ type Interpreter struct {
 	UnsafeDepth int
 	AllowDevice bool
 	NetHosts    []string
+	hostRootsFrozen bool
 	ReadRoots   []string
 	WriteRoots  []string
 	DBRoots     []string
@@ -221,6 +222,7 @@ func (i *Interpreter) exec(s Stmt) error {
 		child := NewInterpreter(childChecker, i.output)
 		child.AllowDevice = i.AllowDevice
 		child.NetHosts = append([]string(nil), i.NetHosts...)
+		child.hostRootsFrozen = i.hostRootsFrozen
 		child.ReadRoots = append([]string(nil), i.ReadRoots...)
 		child.WriteRoots = append([]string(nil), i.WriteRoots...)
 		child.DBRoots = append([]string(nil), i.DBRoots...)
