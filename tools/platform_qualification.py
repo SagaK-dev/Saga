@@ -288,10 +288,20 @@ def qualify_external_audit() -> dict:
     return gate("third-party-security-audit", "PASS" if rc == 0 else "FAIL", detail=out.strip() if rc == 0 else "", evidence={"attestation":att,"report":report,"source_manifest":manifest} if rc == 0 else None, reason="" if rc == 0 else out.strip())
 
 
+def checkout_commit() -> str:
+    try:
+        result = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT,
+                                capture_output=True, text=True, timeout=10, check=True)
+        return result.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
 def main() -> int:
     ap=argparse.ArgumentParser(); ap.add_argument("--output", default=str(ROOT/"validation/platform-qualification-0.38.0.json")); args=ap.parse_args()
     gates=[qualify_vulkan(), qualify_aws(), qualify_gpio(), *qualify_machine_control(), qualify_spark(), qualify_pygame(), *qualify_mobile_and_os(), qualify_external_audit()]
-    doc={"schema":1,"release":RELEASE,"generated_at_utc":now(),"host":{"os":platform.platform(),"arch":platform.machine()},"gates":gates}
+    doc={"schema":1,"release":RELEASE,"generated_at_utc":now(),"host":{"os":platform.platform(),"arch":platform.machine()},"gates":gates,
+         "source_commit":checkout_commit(),"workflow_run_id":os.environ.get("GITHUB_RUN_ID", "")}
     doc["summary"]={"pass":sum(g["status"].startswith("PASS") for g in gates),"blocked":sum(g["status"] in {"BLOCKED","READY_UNEXECUTED"} for g in gates),"fail":sum(g["status"]=="FAIL" for g in gates)}
     out=Path(args.output); out.parent.mkdir(parents=True,exist_ok=True); out.write_text(json.dumps(doc,indent=2,ensure_ascii=False)+"\n",encoding="utf-8")
     print(json.dumps(doc,indent=2,ensure_ascii=False))
