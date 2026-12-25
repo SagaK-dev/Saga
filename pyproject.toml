@@ -30,7 +30,7 @@ Repository = "https://github.com/SagaK-dev/Saga"
 Issues = "https://github.com/SagaK-dev/Saga/issues"
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "build>=1.2"]
+dev = ["pytest>=8", "build>=1.2", "setuptools>=77.0.3", "wheel"]
 websocket = ["websocket-client"]
 crypto = ["cryptography"]
 media = ["Pillow", "opencv-contrib-python"]
