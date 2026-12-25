@@ -40,19 +40,25 @@ func canonicalHostPath(path string) (string, error) {
 	}
 }
 
-func (i *Interpreter) requireHostPath(path string, roots []string, option string) error {
-	if i.TrustedHost {
-		return nil
-	}
+func (i *Interpreter) authorizedHostPath(path string, roots []string, option string) (string, error) {
 	target, err := canonicalHostPath(path)
-	if err != nil {
-		return err
-	}
+	if err != nil { return "", err }
+	if i.TrustedHost { return target, nil }
+	if err := i.requireCanonicalHostPath(target, roots, option); err != nil { return "", err }
+	return target, nil
+}
+
+func (i *Interpreter) requireCanonicalHostPath(target string, roots []string, option string) error {
+	if i.TrustedHost { return nil }
 	for _, allowed := range roots {
-		root, err := canonicalHostPath(allowed)
-		if err != nil {
-			return err
+		var root string
+		var err error
+		if i.hostRootsFrozen {
+			root = allowed
+		} else {
+			root, err = canonicalHostPath(allowed)
 		}
+		if err != nil { return err }
 		relative, err := filepath.Rel(root, target)
 		if err == nil && relative != ".." &&
 			!strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
@@ -60,6 +66,38 @@ func (i *Interpreter) requireHostPath(path string, roots []string, option string
 		}
 	}
 	return fmt.Errorf("filesystem access denied: %s; use %s PATH", target, option)
+}
+
+func (i *Interpreter) requireHostPath(path string, roots []string, option string) error {
+	if i.TrustedHost { return nil }
+	_, err := i.authorizedHostPath(path, roots, option)
+	return err
+}
+
+// Mutating a directory entry must not dereference its leaf symlink. Check
+// authority for both its current destination and the entry in its parent.
+func (i *Interpreter) authorizedMutationPath(path string, roots []string, option string) (string, error) {
+	if _, err := i.authorizedHostPath(path, roots, option); err != nil { return "", err }
+	parent, err := canonicalHostPath(filepath.Dir(path))
+	if err != nil { return "", err }
+	target := filepath.Join(parent, filepath.Base(path))
+	if err := i.requireCanonicalHostPath(target, roots, option); err != nil { return "", err }
+	return target, nil
+}
+
+func (i *Interpreter) freezeHostRoots(read, write, db []string) error {
+	groups := [][]string{read, write, db}
+	resolved := make([][]string, len(groups))
+	for j, group := range groups {
+		for _, root := range group {
+			path, err := canonicalHostPath(root)
+			if err != nil { return err }
+			resolved[j] = append(resolved[j], path)
+		}
+	}
+	i.ReadRoots, i.WriteRoots, i.DBRoots = resolved[0], resolved[1], resolved[2]
+	i.hostRootsFrozen = true
+	return nil
 }
 
 func (i *Interpreter) requireHostUnsafe() error {

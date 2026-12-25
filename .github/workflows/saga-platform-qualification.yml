@@ -25,14 +25,16 @@ jobs:
   linux-hosted-real:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with: {python-version: '3.13'}
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: implementations/go/go.mod
           cache-dependency-path: implementations/go/go.mod
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with: {distribution: 'temurin', java-version: '21'}
       - name: Native dependencies
         run: sudo apt-get update && sudo apt-get install -y libsdl2-dev libvulkan-dev mesa-vulkan-drivers xvfb
@@ -53,7 +55,7 @@ jobs:
           assert g['machine-control-software']['status']=='PASS', g['machine-control-software']
           assert g['vulkan-swapchain-present']['status'].startswith('PASS'), g['vulkan-swapchain-present']
           PY
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: {name: saga-platform-qualification-linux, path: validation/platform-qualification-ci.json}
 
   aws-live:
@@ -73,8 +75,10 @@ jobs:
             echo "::error::Live AWS qualification may only run against reviewed main"
             exit 1
           fi
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with: {python-version: '3.13'}
       - name: Require the approved AWS OIDC qualification role
         shell: bash
@@ -86,7 +90,7 @@ jobs:
             exit 1
           fi
       - name: Configure AWS OIDC credentials
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ vars.SAGA_AWS_QUALIFICATION_ROLE_ARN }}
           aws-region: ${{ vars.SAGA_AWS_QUALIFICATION_REGION || 'us-east-1' }}
@@ -102,7 +106,7 @@ jobs:
         run: |
           python tools/check_live_qualification.py aws validation/aws-live.json \
             --receipt validation/aws-live-receipt.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: saga-aws-live
