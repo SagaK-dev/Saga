@@ -74,16 +74,26 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
         with: {python-version: '3.13'}
-      - name: Build wheel and source distribution
+      - name: Build wheel and source distribution with locked tools
+        shell: bash
         run: |
-          python -m pip install --upgrade pip build
-          python -m build
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/saga-build-env"
+          builder="$RUNNER_TEMP/saga-build-env/bin/python"
+          wheelhouse="$RUNNER_TEMP/saga-build-wheels"
+          lock="$GITHUB_WORKSPACE/requirements/python-build-py313-linux.lock"
+          "$builder" -m pip --isolated download --index-url https://pypi.org/simple \
+            --require-hashes --only-binary=:all: --dest "$wheelhouse" -r "$lock"
+          "$builder" -m pip --isolated install --no-index --find-links "$wheelhouse" \
+            --require-hashes --only-binary=:all: --force-reinstall -r "$lock"
+          "$builder" -m pip check
+          PIP_NO_INDEX=1 "$builder" -m build --no-isolation
       - name: Install wheel outside the checkout and run contest smoke test
         run: |
           wheel="$(find "$GITHUB_WORKSPACE/dist" -maxdepth 1 -name '*.whl' -print -quit)"
           test -n "$wheel"
           python -m venv /tmp/saga-wheel-env
-          /tmp/saga-wheel-env/bin/python -m pip install "$wheel"
+          /tmp/saga-wheel-env/bin/python -m pip --isolated install --no-index "$wheel"
           cd /tmp
           /tmp/saga-wheel-env/bin/saga --version
           /tmp/saga-wheel-env/bin/saga-contest-demo --output /tmp/saga-wheel-demo
@@ -100,7 +110,12 @@ jobs:
           sdist="$(find "$GITHUB_WORKSPACE/dist" -maxdepth 1 -name '*.tar.gz' -print -quit)"
           test -n "$sdist"
           python -m venv /tmp/saga-sdist-env
-          /tmp/saga-sdist-env/bin/python -m pip install "$sdist"
+          /tmp/saga-sdist-env/bin/python -m pip --isolated install --no-index \
+            --find-links "$RUNNER_TEMP/saga-build-wheels" --require-hashes \
+            --only-binary=:all: --force-reinstall \
+            -r "$GITHUB_WORKSPACE/requirements/python-build-py313-linux.lock"
+          /tmp/saga-sdist-env/bin/python -m pip --isolated install --no-index \
+            --no-build-isolation --check-build-dependencies "$sdist"
           cd /tmp
           /tmp/saga-sdist-env/bin/saga --version
           /tmp/saga-sdist-env/bin/saga-contest-demo --output /tmp/saga-sdist-demo
