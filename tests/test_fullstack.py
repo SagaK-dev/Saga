@@ -114,7 +114,8 @@ class SagaFullStackTests(unittest.TestCase):
             target.write_text("original", encoding="utf-8")
             capabilities = Capabilities(read_roots=(root,), write_roots=(root,))
             host = SimpleNamespace(capabilities=capabilities)
-            original_open = Path.open
+            from saga import host_files
+            original_open = host_files.open_file
 
             class InterruptedSource:
                 def __init__(self, handle):
@@ -139,7 +140,7 @@ class SagaFullStackTests(unittest.TestCase):
                     return InterruptedSource(handle)
                 return handle
 
-            with patch.object(Path, "open", open_with_failure):
+            with patch.object(host_files, "open_file", open_with_failure):
                 with self.assertRaises(NativeFailure):
                     io_copy(host, [str(source), str(target)])
 

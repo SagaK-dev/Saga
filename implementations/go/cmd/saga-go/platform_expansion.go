@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -91,6 +92,7 @@ type sagaCappedBuffer struct {
 	buf       bytes.Buffer
 	max       int
 	truncated bool
+	onOverflow func()
 }
 
 func (b *sagaCappedBuffer) Write(p []byte) (int, error) {
@@ -106,6 +108,10 @@ func (b *sagaCappedBuffer) Write(p []byte) (int, error) {
 	} else if len(p) > 0 {
 		b.truncated = true
 	}
+	if b.truncated && b.onOverflow != nil {
+		b.onOverflow()
+		b.onOverflow = nil
+	}
 	return original, nil
 }
 
@@ -116,15 +122,21 @@ func runBoundedProcess(argv []string, cwd string, timeout time.Duration) (string
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	configureHostProcessTree(cmd)
+	cmd.WaitDelay = time.Second
 	if cwd != "" {
 		cmd.Dir = cwd
 	}
 	var out sagaCappedBuffer
 	out.max = sagaHostedMaxTextBytes
+	out.onOverflow = cancel
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 	err := cmd.Run()
 	timedOut := ctx.Err() == context.DeadlineExceeded
+	if timedOut || out.truncated || errors.Is(err, exec.ErrWaitDelay) {
+		_ = terminateHostProcessTree(cmd)
+	}
 	if out.truncated && err == nil {
 		err = fmt.Errorf("process output exceeded %d bytes", sagaHostedMaxTextBytes)
 	}
@@ -153,10 +165,19 @@ func newExplicitHTTPClient(timeout time.Duration) *http.Client {
 	return &http.Client{Timeout: timeout, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
-func nativeAppInvoke(op, payload string) (string, error) {
+func nativeAppInvoke(op, payload string, policies ...*Interpreter) (string, error) {
 	m, err := appJSON(payload)
 	if err != nil {
 		return "", err
+	}
+	policy := &Interpreter{TrustedHost: true}
+	if len(policies) > 0 && policies[0] != nil { policy = policies[0] }
+	readPath := func(key string) (string, error) {
+		return policy.authorizedHostPath(appString(m, key), policy.ReadRoots, "--allow-read")
+	}
+	writePath := func(key string, mutation bool) (string, error) {
+		if mutation { return policy.authorizedMutationPath(appString(m, key), policy.WriteRoots, "--allow-write") }
+		return policy.authorizedHostPath(appString(m, key), policy.WriteRoots, "--allow-write")
 	}
 	switch op {
 	case "system.snapshot":
@@ -173,44 +194,48 @@ func nativeAppInvoke(op, payload string) (string, error) {
 	case "system.pid":
 		return strconv.Itoa(os.Getpid()), nil
 	case "filesystem.read_text":
-		f, e := os.Open(appString(m, "path"))
+		path, e := readPath("path")
+		if e != nil { return "", e }
+		f, e := hostOpenCanonical(path, os.O_RDONLY, 0, false)
 		if e != nil {
 			return "", e
 		}
 		defer f.Close()
 		return readBoundedUTF8Text(f, "file")
 	case "filesystem.write_text":
-		path := appString(m, "path")
-		if path == "" {
-			return "", fmt.Errorf("path required")
-		}
-		dir := filepath.Dir(path)
-		if dir != "." {
-			if e := os.MkdirAll(dir, 0755); e != nil {
-				return "", e
-			}
-		}
-		if e := os.WriteFile(path, []byte(appString(m, "text")), 0644); e != nil {
+		path, e := writePath("path", false)
+		if e != nil { return "", e }
+		if e := hostWriteFileCanonical(path, []byte(appString(m, "text"))); e != nil {
 			return "", e
 		}
 		return "", nil
 	case "filesystem.exists":
-		_, e := os.Stat(appString(m, "path"))
+		path, e := readPath("path")
+		if e != nil { return "", e }
+		_, e = hostStatCanonical(path)
 		return strconv.FormatBool(e == nil), nil
 	case "filesystem.remove":
-		e := os.Remove(appString(m, "path"))
+		path, e := writePath("path", true)
+		if e != nil { return "", e }
+		e = hostRemoveCanonical(path)
 		if e != nil && !os.IsNotExist(e) {
 			return "", e
 		}
 		return "", nil
 	case "filesystem.mkdir":
-		e := os.MkdirAll(appString(m, "path"), 0755)
-		return "", e
+		path, e := writePath("path", false)
+		if e != nil { return "", e }
+		return "", hostMkdirAllCanonical(path)
 	case "filesystem.rename":
-		e := os.Rename(appString(m, "from"), appString(m, "to"))
-		return "", e
+		from, e := writePath("from", true)
+		if e != nil { return "", e }
+		to, e := writePath("to", true)
+		if e != nil { return "", e }
+		return "", hostRenameCanonical(from, to)
 	case "filesystem.list":
-		es, e := os.ReadDir(appString(m, "path"))
+		path, e := readPath("path")
+		if e != nil { return "", e }
+		es, e := hostReadDirCanonical(path)
 		if e != nil {
 			return "", e
 		}
@@ -221,7 +246,9 @@ func nativeAppInvoke(op, payload string) (string, error) {
 		sort.Strings(out)
 		return appJSONString(out)
 	case "filesystem.stat":
-		st, e := os.Stat(appString(m, "path"))
+		path, e := readPath("path")
+		if e != nil { return "", e }
+		st, e := hostStatCanonical(path)
 		if e != nil {
 			return "", e
 		}
@@ -902,7 +929,7 @@ func (i *Interpreter) callPlatformExpansion(module, name string, args []Value, t
 			if !ok || !pok {
 				return bad("operation/payload must be text")
 			}
-			v, e := nativeAppInvoke(op, payload)
+			v, e := nativeAppInvoke(op, payload, i)
 			if e != nil {
 				return ResultValue{OK: false, Value: e.Error()}, true, nil
 			}

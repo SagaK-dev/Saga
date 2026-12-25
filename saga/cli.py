@@ -310,7 +310,7 @@ def _run_standards(args) -> int:
         print(f"Recorded: {action}")
     return 0
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, _sandbox_child: bool = False) -> int:
     parser = argparse.ArgumentParser(
         prog="saga",
         description="Machine-control, robotics, and drone programming language with readable control code and explicit hardware authority / 読みやすい制御コードと明示的なハードウェア権限を重視した機械・ロボット・ドローン制御言語",
@@ -483,7 +483,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command in {"run", "repl", "test", "debug", "profile"} and args.precision < 1:
         parser.error("--precision は1以上にしてください")
     if args.command in {"run", "test", "debug", "profile"} and args.step_limit is not None and args.step_limit < 1: parser.error("--step-limit は1以上にしてください")
-    if args.command in {"run", "debug", "profile"} and getattr(args, "os_sandbox", "off") == "strict" and __import__("os").environ.get("SAGA_OS_SANDBOX_ACTIVE") != "1":
+    if args.command in {"run", "debug", "profile"} and getattr(args, "os_sandbox", "off") == "strict" and not _sandbox_child:
         from .sandbox import run_cli_in_strict_sandbox
         original = list(argv) if argv is not None else sys.argv[1:]
         process_budget = (
@@ -491,7 +491,14 @@ def main(argv: list[str] | None = None) -> int:
             if getattr(args, "resource_profile", "default") == "untrusted"
             else None
         )
-        return run_cli_in_strict_sandbox(original, process_budget=process_budget)
+        try:
+            return run_cli_in_strict_sandbox(
+                original, process_budget=process_budget,
+                env_names=tuple(getattr(args, "allow_env", ()) or ()),
+            )
+        except (OSError, RuntimeError) as exc:
+            print(f"strict OS sandbox could not start: {exc}", file=sys.stderr)
+            return INPUT_ERROR
     source = ""; filename = "<input>"
     try:
         if args.command == "capabilities":

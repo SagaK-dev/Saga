@@ -362,7 +362,9 @@ func (i *Interpreter) callSecurityModule(module, name string, args []Value, t To
 			if !ok || p == "" {
 				return bad("path must be text")
 			}
-			f, e := os.Open(p)
+			path, e := i.authorizedHostPath(p, i.ReadRoots, "--allow-read")
+			if e != nil { return ResultValue{OK: false, Value: e.Error()}, true, nil }
+			f, e := hostOpenCanonical(path, os.O_RDONLY, 0, false)
 			if e != nil {
 				return ResultValue{OK: false, Value: e.Error()}, true, nil
 			}

@@ -12,10 +12,12 @@ jobs:
   python-and-go:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with: {python-version: '3.13'}
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: implementations/go/go.mod
           cache-dependency-path: implementations/go/go.mod
@@ -71,19 +73,31 @@ jobs:
   clean-package-install:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with: {python-version: '3.13'}
-      - name: Build wheel and source distribution
+      - name: Build wheel and source distribution with locked tools
+        shell: bash
         run: |
-          python -m pip install --upgrade pip build
-          python -m build
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/saga-build-env"
+          builder="$RUNNER_TEMP/saga-build-env/bin/python"
+          wheelhouse="$RUNNER_TEMP/saga-build-wheels"
+          lock="$GITHUB_WORKSPACE/requirements/python-build-py313-linux.lock"
+          "$builder" -m pip --isolated download --index-url https://pypi.org/simple \
+            --require-hashes --only-binary=:all: --dest "$wheelhouse" -r "$lock"
+          "$builder" -m pip --isolated install --no-index --find-links "$wheelhouse" \
+            --require-hashes --only-binary=:all: --force-reinstall -r "$lock"
+          "$builder" -m pip check
+          PIP_NO_INDEX=1 "$builder" -m build --no-isolation
       - name: Install wheel outside the checkout and run contest smoke test
         run: |
           wheel="$(find "$GITHUB_WORKSPACE/dist" -maxdepth 1 -name '*.whl' -print -quit)"
           test -n "$wheel"
           python -m venv /tmp/saga-wheel-env
-          /tmp/saga-wheel-env/bin/python -m pip install "$wheel"
+          /tmp/saga-wheel-env/bin/python -m pip --isolated install --no-index "$wheel"
           cd /tmp
           /tmp/saga-wheel-env/bin/saga --version
           /tmp/saga-wheel-env/bin/saga-contest-demo --output /tmp/saga-wheel-demo
@@ -100,7 +114,12 @@ jobs:
           sdist="$(find "$GITHUB_WORKSPACE/dist" -maxdepth 1 -name '*.tar.gz' -print -quit)"
           test -n "$sdist"
           python -m venv /tmp/saga-sdist-env
-          /tmp/saga-sdist-env/bin/python -m pip install "$sdist"
+          /tmp/saga-sdist-env/bin/python -m pip --isolated install --no-index \
+            --find-links "$RUNNER_TEMP/saga-build-wheels" --require-hashes \
+            --only-binary=:all: --force-reinstall \
+            -r "$GITHUB_WORKSPACE/requirements/python-build-py313-linux.lock"
+          /tmp/saga-sdist-env/bin/python -m pip --isolated install --no-index \
+            --no-build-isolation --check-build-dependencies "$sdist"
           cd /tmp
           /tmp/saga-sdist-env/bin/saga --version
           /tmp/saga-sdist-env/bin/saga-contest-demo --output /tmp/saga-sdist-demo
