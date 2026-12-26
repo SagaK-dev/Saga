@@ -1,0 +1,9 @@
+# Locked cloud CI dependency profile
+
+The manually dispatched live job previously installed unpinned Python packages after the AWS credential action. Use the Linux x86_64 / Python 3.13 `dev,cloud` lock and the same installer in an uncredentialed CI smoke job. All third-party package wheels are hash-verified on download and offline installation; the local editable package is installed without network or isolated dependency resolution. The cloud SDK is imported without constructing a client or contacting a service.
+
+Versions are those observed in the successful platform qualification run 51772915019. The seven added cloud wheel hashes were verified against official version-specific PyPI JSON records on 2026-12-25 (no yanked wheels or listed vulnerability entries for those seven versions at that time). Shared build dependencies use the existing build lock; shared dev entries are checked against the core lock. The cloud profile does not include the media extras or Pillow.
+
+The installer runs before the AWS credential action in the manually dispatched workflow. This reduces exposure of exported AWS credential environment variables to dependency installation; it is **not** an isolation boundary. The live job retains job-level OIDC permission, and approved Python dependencies and repository code execute in that job. Branch protection, restricted OIDC trust, environment approval and independent review remain required. No live workflow or credential test is performed.
+
+The existing Linux hosted platform qualification job includes native/game/bigdata dependencies (including a PySpark source distribution) and is not covered by this wheel-only profile. The interpreter, bootstrap pip, runner image and OS tools are not fully locked. Updating the lock requires verifying candidate artifact hashes, checking dependencies/advisories and replaying the credential-free CI smoke job.
